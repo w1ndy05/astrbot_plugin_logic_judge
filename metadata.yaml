@@ -1,0 +1,17 @@
+name: astrbot_plugin_logic_judge
+display_name: 逻辑裁判
+short_desc: 基于合并转发聊天记录的逻辑谬误分析与论证审查
+desc: 基于 AstrBot 的 QQ 群聊逻辑谬误分析插件，支持合并转发解析、匿名论证审查、原文核验与公正性复核。
+version: "1.0.0"
+author: w1ndy05
+repo: https://github.com/w1ndy05/astrbot_plugin_logic_judge
+astrbot_version: ">=4.5.7,<5"
+support_platforms:
+  - aiocqhttp
+category: utility
+tags:
+  - 逻辑分析
+  - OneBot
+  - 合并转发
+  - 公平性
+  - LLM

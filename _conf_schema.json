@@ -1,0 +1,20 @@
+{
+  "分析模型提供商ID": {"description": "留空时使用当前会话默认提供商。这里只填写 AstrBot provider ID。", "type": "string", "default": ""},
+  "复核模型提供商ID": {"description": "独立复核/跨模型一致性测试使用；留空时复核仍可调用当前默认模型。", "type": "string", "default": ""},
+  "自动公平性测试": {"description": "none=只做结构隔离；swap=额外执行身份标签互换；full=再做重复与第二模型测试。会增加调用费用。", "type": "string", "options": ["none", "swap", "full"], "default": "swap"},
+  "群白名单": {"description": "逗号分隔；留空表示全部群。", "type": "string", "default": ""},
+  "群黑名单": {"description": "逗号分隔，优先于白名单。", "type": "string", "default": ""},
+  "最大解析消息数": {"description": "防止超大转发耗尽资源。", "type": "int", "default": 300},
+  "最大嵌套转发层数": {"description": "嵌套转发解析上限。", "type": "int", "default": 4},
+  "最大并发分析数": {"description": "同时运行的分析任务。", "type": "int", "default": 2},
+  "用户冷却秒数": {"description": "同一用户命令冷却。", "type": "int", "default": 30},
+  "转发关联缓存秒数": {"description": "群成员发送合并转发后，使用真实 @机器人 + /逻辑分析领取最近一条记录的有效窗口；按平台、群和发送者隔离，仅内存。", "type": "int", "default": 180},
+  "报告缓存秒数": {"description": "复核与公正性查询所需的临时报告缓存；仅内存。", "type": "int", "default": 1800},
+  "协议调用超时秒数": {"description": "get_forward_msg/get_msg 超时。", "type": "int", "default": 20},
+  "模型调用超时秒数": {"description": "单次 LLM 请求超时。", "type": "int", "default": 120},
+  "模型重试次数": {"description": "临时调用故障重试。", "type": "int", "default": 1},
+  "JSON修复次数": {"description": "模型输出不是有效 JSON 时的修复调用次数。", "type": "int", "default": 1},
+  "单条文本最大字符数": {"description": "普通文本回退分段大小。", "type": "int", "default": 3500},
+  "转发报告阈值字符数": {"description": "超过后优先用群合并转发发送报告。", "type": "int", "default": 5000},
+  "项目源码地址": {"description": "由维护者发布后填写真实公开仓库 URL；留空时明确说明尚未发布。", "type": "string", "default": ""}
+}

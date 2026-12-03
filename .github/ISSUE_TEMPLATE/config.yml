@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: AstrBot 使用文档
+    url: https://docs.astrbot.app/use/plugin.html
+    about: 安装、插件管理或 AstrBot 本体问题请先查看官方文档
