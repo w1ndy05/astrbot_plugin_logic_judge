@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 
@@ -77,7 +77,7 @@ class AnalysisRecord:
     def public_dict(self) -> dict[str, Any]:
         return {
             "analysis_id": self.analysis_id,
-            "created_at": datetime.fromtimestamp(self.created_at, tz=UTC).isoformat(),
+            "created_at": datetime.fromtimestamp(self.created_at, tz=timezone.utc).isoformat(),
             "result": self.result,
             "mode": self.mode,
         }
