@@ -82,11 +82,12 @@ class SpeakerIdentityTests(unittest.IsolatedAsyncioTestCase):
         result = await parse_nodes([message_node(123, "甲", "一", "m1"), message_node("123", "甲", "二", "m2")])
         self.assertEqual(len(result.participant_names), 1)
 
-    async def test_missing_ids_get_independent_uncertain_identities(self):
+    async def test_missing_ids_with_same_nickname_are_merged(self):
         result = await parse_nodes([message_node(None, "同名", "一", "m1"), message_node(None, "同名", "二", "m2")])
-        self.assertEqual([m.speaker_label for m in result.messages], ["A", "B"])
+        self.assertEqual([m.speaker_label for m in result.messages], ["A", "A"])
         self.assertTrue(all(m.identity_uncertain for m in result.messages))
-        self.assertTrue(all("身份未确认" in name for name in result.participant_names.values()))
+        self.assertTrue(all(m.identity_basis == "nickname_inferred" for m in result.messages))
+        self.assertEqual(result.participant_names, {"A": "同名"})
 
     async def test_missing_nickname_does_not_remove_reliable_identity(self):
         result = await parse_nodes([message_node(1, None, "一", "m1"), message_node(2, None, "二", "m2")])
@@ -102,6 +103,73 @@ class SpeakerIdentityTests(unittest.IsolatedAsyncioTestCase):
         result = await parse_nodes(nodes)
         self.assertEqual([m.speaker_label for m in result.messages], ["A", "B", "C"])
         self.assertTrue(all(m.identity_uncertain for m in result.messages))
+
+    async def test_known_placeholder_uses_nickname_fallback(self):
+        nodes = [
+            message_node(NAPCAT_FALLBACK_PLACEHOLDER, "红龙", "一", "m1"),
+            message_node(NAPCAT_FALLBACK_PLACEHOLDER, "红龙", "二", "m2"),
+        ]
+        result = await parse_nodes(nodes)
+        self.assertEqual([m.speaker_label for m in result.messages], ["A", "A"])
+        self.assertEqual(result.messages[0].identity_basis, "nickname_inferred")
+
+    async def test_missing_id_matches_unique_verified_nickname(self):
+        nodes = [
+            message_node(10001, "红龙", "一", "m1"),
+            message_node(None, "红龙", "二", "m2"),
+            message_node(10002, "添添", "三", "m3"),
+            message_node(None, "红龙", "四", "m4"),
+        ]
+        result = await parse_nodes(nodes)
+        self.assertEqual([m.speaker_label for m in result.messages], ["A", "A", "B", "A"])
+        self.assertEqual(result.messages[1].identity_basis, "nickname_inferred")
+        self.assertEqual(result.messages[0].speaker_key, result.messages[1].speaker_key)
+
+    async def test_missing_id_before_verified_id_is_resolved_in_second_stage(self):
+        nodes = [
+            message_node(None, "红龙", "先出现但无 ID", "m1"),
+            message_node(10001, "红龙", "后出现可靠 ID", "m2"),
+        ]
+        result = await parse_nodes(nodes)
+        self.assertEqual([m.speaker_label for m in result.messages], ["A", "A"])
+        self.assertEqual(result.messages[0].speaker_key, result.messages[1].speaker_key)
+        self.assertEqual(result.messages[0].identity_basis, "nickname_inferred")
+
+    async def test_ambiguous_nickname_is_not_attached_to_either_verified_id(self):
+        nodes = [
+            message_node(10001, "同名", "一", "m1"),
+            message_node(10002, "同名", "二", "m2"),
+            message_node(None, "同名", "三", "m3"),
+        ]
+        result = await parse_nodes(nodes)
+        self.assertEqual([m.speaker_label for m in result.messages], ["A", "B", "C"])
+        self.assertEqual(result.messages[2].identity_basis, "unresolved")
+        self.assertNotEqual(result.messages[2].speaker_key, result.messages[0].speaker_key)
+        self.assertNotEqual(result.messages[2].speaker_key, result.messages[1].speaker_key)
+
+    async def test_nickname_edge_whitespace_and_invisible_controls_are_normalized(self):
+        result = await parse_nodes(
+            [
+                message_node(None, " 红龙 ", "一", "m1"),
+                message_node(None, "\u200b红龙\u200e", "二", "m2"),
+            ]
+        )
+        self.assertEqual([m.speaker_label for m in result.messages], ["A", "A"])
+        self.assertEqual(result.participant_names, {"A": "红龙"})
+
+    async def test_nickname_unicode_nfc_equivalence_is_merged(self):
+        result = await parse_nodes(
+            [
+                message_node(None, "Café", "一", "m1"),
+                message_node(None, "Cafe\u0301", "二", "m2"),
+            ]
+        )
+        self.assertEqual([m.speaker_label for m in result.messages], ["A", "A"])
+
+    async def test_nickname_special_characters_and_case_are_not_over_normalized(self):
+        names = ["红龙", "红龙2", "朝闻道 # 夕死可矣..", "朝闻道#夕死可矣..", "User", "user"]
+        result = await parse_nodes([message_node(None, name, name, f"m{i}") for i, name in enumerate(names, 1)])
+        self.assertEqual([m.speaker_label for m in result.messages], list("ABCDEF"))
 
     async def test_standard_onebot_node_data_fields(self):
         result = await parse_nodes([message_node(1, "甲", "标准节点", "m1", wrap=True)])
@@ -124,6 +192,13 @@ class SpeakerIdentityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m.speaker_label for m in result.messages], ["A", "B", "A"])
         self.assertEqual([m.record_index for m in result.messages], [1, 2, 3])
         self.assertEqual(result.messages[1].forward_depth, 1)
+
+    async def test_nested_nickname_fallback_shares_global_mapping(self):
+        inner = [message_node(None, "红龙", "内一", "m2"), message_node(None, "添添", "内二", "m3")]
+        nested = {"type": "forward", "data": {"content": inner}}
+        outer = message_node(None, "红龙", "", "m1", segments=[nested])
+        result = await parse_nodes([outer])
+        self.assertEqual([m.speaker_label for m in result.messages], ["A", "A", "B"])
 
     async def test_outer_forwarder_is_never_used_as_inner_sender(self):
         result = await parse_nodes([message_node(10, "甲", "一", "m1"), message_node(20, "乙", "二", "m2")])
@@ -160,9 +235,56 @@ class SpeakerIdentityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m.speaker_label for m in result.messages], ["A", "B", "A"])
         self.assertEqual([m["speaker_id"] for m in result.llm_payload()["messages"]], ["A", "B", "A"])
 
+    async def test_nickname_only_long_messages_keep_one_mapping(self):
+        nodes = [
+            message_node(None, "红龙", "甲" * 6000, "m1"),
+            message_node(None, "添添", "乙" * 6000, "m2"),
+            message_node(None, "红龙", "补充" * 3000, "m3"),
+        ]
+        result = await parse_nodes(nodes)
+        self.assertEqual([m.speaker_label for m in result.messages], ["A", "B", "A"])
+
+    async def test_no_id_and_no_nickname_stays_unresolved_and_separate(self):
+        result = await parse_nodes([message_node(None, None, "一", "m1"), message_node(None, None, "二", "m2")])
+        self.assertEqual([m.speaker_label for m in result.messages], ["A", "B"])
+        self.assertTrue(all(m.identity_basis == "unresolved" for m in result.messages))
+
+    async def test_real_fifteen_message_nickname_regression(self):
+        names = [
+            "甲方 # 特殊符号..",
+            "甲方 # 特殊符号..",
+            "甲方 # 特殊符号..",
+            "乙方🐉",
+            "乙方🐉",
+            "乙方🐉",
+            "甲方 # 特殊符号..",
+            "乙方🐉",
+            "甲方 # 特殊符号..",
+            "甲方 # 特殊符号..",
+            "乙方🐉",
+            "甲方 # 特殊符号..",
+            "乙方🐉",
+            "乙方🐉",
+            "丙方",
+        ]
+        nodes = [
+            message_node(NAPCAT_FALLBACK_PLACEHOLDER, name, f"脱敏记录{i}", f"m{i}") for i, name in enumerate(names, 1)
+        ]
+        result = await parse_nodes(nodes)
+        expected = ["A", "A", "A", "B", "B", "B", "A", "B", "A", "A", "B", "A", "B", "B", "C"]
+        self.assertEqual([m.speaker_label for m in result.messages], expected)
+        self.assertEqual([m.record_index for m in result.messages], list(range(1, 16)))
+        self.assertEqual(result.participant_names, {"A": names[0], "B": "乙方🐉", "C": "丙方"})
+        self.assertEqual(expected.count("A"), 7)
+        self.assertEqual(expected.count("B"), 7)
+        self.assertEqual(expected.count("C"), 1)
+        validated, _ = validate_result({"findings": [], "party_assessments": []}, result)
+        report = format_report(validated, result)
+        self.assertNotIn("身份未确认", report)
+
     async def test_parallel_tasks_do_not_share_speaker_maps(self):
-        first = await parse_nodes([message_node(1, "甲", "一", "m1"), message_node(2, "乙", "二", "m2")])
-        second = await parse_nodes([message_node(9, "新用户", "三", "m3")])
+        first = await parse_nodes([message_node(None, "甲", "一", "m1"), message_node(None, "乙", "二", "m2")])
+        second = await parse_nodes([message_node(None, "乙", "三", "m3")])
         self.assertEqual(list(first.participant_names), ["A", "B"])
         self.assertEqual(list(second.participant_names), ["A"])
 
@@ -233,6 +355,27 @@ class SpeakerAttributionValidationTests(unittest.IsolatedAsyncioTestCase):
         checked, warnings = validate_result(raw, self.conversation)
         self.assertFalse(checked["findings"])
         self.assertTrue(any("同一人" in warning for warning in warnings))
+
+    async def test_nickname_inferred_identity_can_support_inconsistency(self):
+        conversation = await parse_nodes(
+            [message_node(None, "红龙", "我支持甲", "m1"), message_node(None, "红龙", "我不支持甲", "m2")]
+        )
+        raw = {
+            "findings": [
+                {
+                    "speaker_id": "A",
+                    "fallacy_id": "inconsistency",
+                    "message_ids": ["M001", "M002"],
+                    "quotes": [
+                        {"message_id": "M001", "quote": "我支持甲"},
+                        {"message_id": "M002", "quote": "我不支持甲"},
+                    ],
+                }
+            ]
+        }
+        checked, warnings = validate_result(raw, conversation)
+        self.assertEqual(len(checked["findings"]), 1)
+        self.assertFalse(warnings)
 
     async def test_analyzer_retries_wrong_speaker_assignment(self):
         bad = json.dumps(

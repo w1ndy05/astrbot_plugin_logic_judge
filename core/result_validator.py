@@ -96,7 +96,7 @@ def validate_result(result: dict[str, Any], conversation: ParsedConversation) ->
         fallacy_id = str(item.get("fallacy_id", "unclassified"))
         if fallacy_id == "inconsistency":
             same_speaker = all(source[message_id].speaker_label == speaker_id for message_id in message_ids)
-            reliable_identity = all(not source[message_id].identity_uncertain for message_id in message_ids)
+            reliable_identity = all(source[message_id].identity_basis != "unresolved" for message_id in message_ids)
             if not same_speaker or not reliable_identity:
                 warnings.append("发言人归属冲突：删除了无法确认属于同一人的前提不一致判断。")
                 continue

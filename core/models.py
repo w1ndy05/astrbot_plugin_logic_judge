@@ -32,6 +32,8 @@ class AnalysisMessage:
     reply_to_analysis_id: str = ""
     forward_depth: int = 0
     nesting_path: tuple[int, ...] = ()
+    normalized_nickname: str = ""
+    identity_basis: str = "unresolved"
     identity_uncertain: bool = False
     sender_source: str = ""
     content_missing: bool = False
@@ -48,7 +50,6 @@ class AnalysisMessage:
             "message_type": self.message_type,
             "reply_to": self.reply_to_analysis_id or None,
             "forward_depth": self.forward_depth,
-            "identity_uncertain": self.identity_uncertain,
             "content_missing": self.content_missing,
         }
 

@@ -22,8 +22,8 @@ from .core.report_formatter import format_report, split_text
 from .core.result_validator import ResultValidationError
 from .core.trigger import analysis_command, has_at_self, is_self_message
 
-PLUGIN_VERSION = "1.0.1"
-PROMPT_VERSION = "1.1.1"
+PLUGIN_VERSION = "1.0.2"
+PROMPT_VERSION = "1.1.2"
 SOURCE_URL = "https://github.com/w1ndy05/astrbot_plugin_logic_judge"
 
 

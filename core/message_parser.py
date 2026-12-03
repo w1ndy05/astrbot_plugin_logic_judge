@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import unicodedata
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
@@ -30,6 +31,28 @@ ForwardFetcher = Callable[[str], Awaitable[Any]]
 # every forwarded node into one participant.
 KNOWN_PROTOCOL_USER_PLACEHOLDERS = {"1094950020"}
 INVALID_IDENTITY_VALUES = {"", "0", "none", "null", "undefined", "unknown"}
+IGNORABLE_NICKNAME_CONTROLS = {
+    "\u00ad",  # soft hyphen
+    "\u061c",  # Arabic letter mark
+    "\u200b",  # zero-width space
+    "\u200e",  # left-to-right mark
+    "\u200f",  # right-to-left mark
+    "\u202a",
+    "\u202b",
+    "\u202c",
+    "\u202d",
+    "\u202e",
+    "\u2060",  # word joiner
+    "\u2061",
+    "\u2062",
+    "\u2063",
+    "\u2064",
+    "\u2066",
+    "\u2067",
+    "\u2068",
+    "\u2069",
+    "\ufeff",  # byte-order mark / zero-width no-break space
+}
 
 
 class ForwardMessageParser:
@@ -58,13 +81,14 @@ class ForwardMessageParser:
         self._participant_names: dict[str, str] = {}
         self._source_to_analysis: dict[str, str] = {}
         self._active_forward_ids: set[str] = set()
-        self._unknown_identity_sequence = 0
         self._diagnostics: list[dict[str, Any]] = []
         self._raw_identity_tokens: set[str] = set()
 
     async def parse(self, forward_id: str) -> ParsedConversation:
         self._reset()
         await self._parse_forward_id(str(forward_id), depth=0, path=())
+        self._merge_speakers()
+        self._finalize_diagnostics()
         self._link_replies()
         if not self._messages:
             raise ForwardExpiredError("合并转发消息没有可解析的子消息，可能已失效。")
@@ -79,6 +103,8 @@ class ForwardMessageParser:
     async def parse_payload(self, payload: Any) -> ParsedConversation:
         self._reset()
         await self._parse_payload(payload, depth=0, path=())
+        self._merge_speakers()
+        self._finalize_diagnostics()
         self._link_replies()
         if not self._messages:
             raise ForwardExpiredError("合并转发消息没有可解析的子消息。")
@@ -97,7 +123,6 @@ class ForwardMessageParser:
         self._participant_names = {}
         self._source_to_analysis = {}
         self._active_forward_ids = set()
-        self._unknown_identity_sequence = 0
         self._diagnostics = []
         self._raw_identity_tokens = set()
 
@@ -164,10 +189,8 @@ class ForwardMessageParser:
         branch: str,
     ) -> None:
         sender = node.get("sender") if isinstance(node.get("sender"), dict) else {}
-        speaker_key, sender_source, identity_uncertain = self._extract_identity(node, sender)
-        nickname, nickname_present = self._extract_nickname(node, sender)
-        display_name = f"{nickname}（身份未确认）" if identity_uncertain else nickname
-        label = self._label_for(speaker_key, display_name)
+        speaker_key, sender_source = self._extract_identity(node, sender)
+        nickname, normalized_nickname, nickname_present = self._extract_nickname(node, sender)
         segments = node.get("message")
         if not isinstance(segments, list):
             segments = node.get("content")
@@ -225,9 +248,9 @@ class ForwardMessageParser:
         message = AnalysisMessage(
             analysis_id=analysis_id,
             record_index=len(self._messages) + 1,
-            speaker_key=speaker_key,
-            speaker_label=label,
-            nickname=display_name,
+            speaker_key=speaker_key or "",
+            speaker_label="",
+            nickname=nickname,
             timestamp=self._optional_int(node.get("time")),
             text="".join(text_parts).strip() or "[空消息]",
             message_type=self._summarize_types(message_types),
@@ -235,7 +258,9 @@ class ForwardMessageParser:
             reply_to_source_id=reply_source_id,
             forward_depth=depth,
             nesting_path=path,
-            identity_uncertain=identity_uncertain,
+            normalized_nickname=normalized_nickname,
+            identity_basis="verified_id" if speaker_key else "unresolved",
+            identity_uncertain=not bool(speaker_key),
             sender_source=sender_source,
             content_missing=missing,
             raw_segments=segments,
@@ -249,12 +274,9 @@ class ForwardMessageParser:
                     "nesting_path": list(path),
                     "sender_object_present": bool(sender),
                     "sender_source": sender_source,
-                    "speaker_fingerprint": self._fingerprint(speaker_key),
                     "nickname_present": nickname_present,
-                    "speaker_label": label,
                     "content_length": len(message.text),
                     "parse_branch": branch,
-                    "identity_uncertain": identity_uncertain,
                 }
             )
         if source_message_id:
@@ -287,11 +309,60 @@ class ForwardMessageParser:
             self._participant_names[label] = nickname
         return self._speaker_labels[speaker_key]
 
+    def _merge_speakers(self) -> None:
+        """Resolve identities across the complete record, then assign ABC labels."""
+        nickname_to_verified: dict[str, set[str]] = {}
+        for message in self._messages:
+            if message.identity_basis == "verified_id" and message.normalized_nickname:
+                nickname_to_verified.setdefault(message.normalized_nickname, set()).add(message.speaker_key)
+
+        warned_conflicts: set[str] = set()
+        for message in self._messages:
+            if message.identity_basis == "verified_id":
+                continue
+            normalized = message.normalized_nickname
+            verified_candidates = nickname_to_verified.get(normalized, set()) if normalized else set()
+            if normalized and len(verified_candidates) == 1:
+                message.speaker_key = next(iter(verified_candidates))
+                message.identity_basis = "nickname_inferred"
+                message.sender_source += ":nickname_matched_verified_id"
+            elif normalized and not verified_candidates:
+                message.speaker_key = f"nickname:{normalized}"
+                message.identity_basis = "nickname_inferred"
+                message.sender_source += ":nickname_fallback"
+            else:
+                message.speaker_key = f"unresolved:{message.record_index}"
+                message.identity_basis = "unresolved"
+                if normalized and normalized not in warned_conflicts:
+                    self._warnings.append("存在同名但真实用户 ID 冲突的记录，缺失 ID 的相关消息未强行归属。")
+                    warned_conflicts.add(normalized)
+            message.identity_uncertain = message.identity_basis != "verified_id"
+
+        self._speaker_labels = {}
+        self._participant_names = {}
+        for message in self._messages:
+            message.speaker_label = self._label_for(message.speaker_key, message.nickname)
+
+    def _finalize_diagnostics(self) -> None:
+        if not self.diagnostics_enabled:
+            return
+        messages = {message.record_index: message for message in self._messages}
+        for item in self._diagnostics:
+            message = messages[int(item["record_index"])]
+            item.update(
+                {
+                    "speaker_fingerprint": self._fingerprint(message.speaker_key),
+                    "speaker_label": message.speaker_label,
+                    "identity_basis": message.identity_basis,
+                    "identity_uncertain": message.identity_uncertain,
+                }
+            )
+
     def _extract_identity(
         self,
         node: dict[str, Any],
         sender: dict[str, Any],
-    ) -> tuple[str, str, bool]:
+    ) -> tuple[str | None, str]:
         candidates = (
             ("sender.user_id", sender.get("user_id"), "qq"),
             ("node.user_id", node.get("user_id"), "qq"),
@@ -314,14 +385,13 @@ class ForwardMessageParser:
             if namespace == "qq" and normalized in KNOWN_PROTOCOL_USER_PLACEHOLDERS:
                 placeholder_source = f"{source}:known_protocol_placeholder"
                 continue
-            return raw_token, source, False
+            return raw_token, source
 
-        self._unknown_identity_sequence += 1
         source = placeholder_source or "missing_reliable_identity"
-        return f"unknown-node:{self._unknown_identity_sequence}", source, True
+        return None, source
 
     @staticmethod
-    def _extract_nickname(node: dict[str, Any], sender: dict[str, Any]) -> tuple[str, bool]:
+    def _extract_nickname(node: dict[str, Any], sender: dict[str, Any]) -> tuple[str, str, bool]:
         for value in (
             sender.get("card"),
             sender.get("nickname"),
@@ -333,8 +403,13 @@ class ForwardMessageParser:
                 continue
             nickname = str(value).strip()
             if nickname:
-                return nickname, True
-        return "未知发言人", False
+                return nickname, ForwardMessageParser._normalize_nickname(nickname), True
+        return "未知发言人", "", False
+
+    @staticmethod
+    def _normalize_nickname(value: str) -> str:
+        without_controls = "".join(character for character in value if character not in IGNORABLE_NICKNAME_CONTROLS)
+        return unicodedata.normalize("NFC", without_controls).strip()
 
     @staticmethod
     def _normalize_identity(value: Any) -> str | None:
