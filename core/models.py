@@ -20,6 +20,7 @@ class ForwardReference:
 @dataclass(slots=True)
 class AnalysisMessage:
     analysis_id: str
+    record_index: int
     speaker_key: str
     speaker_label: str
     nickname: str
@@ -30,6 +31,9 @@ class AnalysisMessage:
     reply_to_source_id: str = ""
     reply_to_analysis_id: str = ""
     forward_depth: int = 0
+    nesting_path: tuple[int, ...] = ()
+    identity_uncertain: bool = False
+    sender_source: str = ""
     content_missing: bool = False
     raw_segments: list[dict[str, Any]] = field(default_factory=list, repr=False)
 
@@ -37,12 +41,14 @@ class AnalysisMessage:
         """Return the privacy-minimized representation sent to the model."""
         return {
             "message_id": self.analysis_id,
+            "record_index": self.record_index,
             "speaker_id": self.speaker_label,
             "time": self.timestamp,
             "text": self.text,
             "message_type": self.message_type,
             "reply_to": self.reply_to_analysis_id or None,
             "forward_depth": self.forward_depth,
+            "identity_uncertain": self.identity_uncertain,
             "content_missing": self.content_missing,
         }
 
@@ -53,6 +59,8 @@ class ParsedConversation:
     participant_names: dict[str, str]
     warnings: list[str] = field(default_factory=list)
     truncated: bool = False
+    diagnostics: list[dict[str, Any]] = field(default_factory=list, repr=False)
+    raw_identity_count: int = 0
 
     def llm_payload(self) -> dict[str, Any]:
         return {
@@ -64,6 +72,16 @@ class ParsedConversation:
 
     def source_by_id(self) -> dict[str, AnalysisMessage]:
         return {message.analysis_id: message for message in self.messages}
+
+    def speaker_diagnostic_summary(self) -> dict[str, Any]:
+        payload = self.llm_payload()
+        return {
+            "raw_protocol_identities": self.raw_identity_count,
+            "parsed_identities": len({message.speaker_key for message in self.messages}),
+            "abc_labels": len(self.participant_names),
+            "llm_participants": len(payload["participants"]),
+            "messages": len(self.messages),
+        }
 
 
 @dataclass(slots=True)

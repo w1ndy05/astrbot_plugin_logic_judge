@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
@@ -24,6 +25,12 @@ class ParseLimitError(ForwardResolveError):
 
 ForwardFetcher = Callable[[str], Awaitable[Any]]
 
+# NapCat 4.18.0/4.18.1 used these values in its protocol fallback instead of
+# the real sender. Treating the user placeholder as a genuine QQ number merges
+# every forwarded node into one participant.
+KNOWN_PROTOCOL_USER_PLACEHOLDERS = {"1094950020"}
+INVALID_IDENTITY_VALUES = {"", "0", "none", "null", "undefined", "unknown"}
+
 
 class ForwardMessageParser:
     """Normalize OneBot v11/NapCat merged-forward payloads.
@@ -39,20 +46,25 @@ class ForwardMessageParser:
         *,
         max_messages: int = 300,
         max_depth: int = 4,
+        diagnostics_enabled: bool = False,
     ) -> None:
         self.fetch_forward = fetch_forward
         self.max_messages = max(1, int(max_messages))
         self.max_depth = max(0, int(max_depth))
+        self.diagnostics_enabled = bool(diagnostics_enabled)
         self._messages: list[AnalysisMessage] = []
         self._warnings: list[str] = []
         self._speaker_labels: dict[str, str] = {}
         self._participant_names: dict[str, str] = {}
         self._source_to_analysis: dict[str, str] = {}
         self._active_forward_ids: set[str] = set()
+        self._unknown_identity_sequence = 0
+        self._diagnostics: list[dict[str, Any]] = []
+        self._raw_identity_tokens: set[str] = set()
 
     async def parse(self, forward_id: str) -> ParsedConversation:
         self._reset()
-        await self._parse_forward_id(str(forward_id), depth=0)
+        await self._parse_forward_id(str(forward_id), depth=0, path=())
         self._link_replies()
         if not self._messages:
             raise ForwardExpiredError("合并转发消息没有可解析的子消息，可能已失效。")
@@ -60,11 +72,13 @@ class ForwardMessageParser:
             messages=self._messages,
             participant_names=self._participant_names,
             warnings=self._warnings,
+            diagnostics=self._diagnostics,
+            raw_identity_count=len(self._raw_identity_tokens),
         )
 
     async def parse_payload(self, payload: Any) -> ParsedConversation:
         self._reset()
-        await self._parse_payload(payload, depth=0)
+        await self._parse_payload(payload, depth=0, path=())
         self._link_replies()
         if not self._messages:
             raise ForwardExpiredError("合并转发消息没有可解析的子消息。")
@@ -72,6 +86,8 @@ class ForwardMessageParser:
             messages=self._messages,
             participant_names=self._participant_names,
             warnings=self._warnings,
+            diagnostics=self._diagnostics,
+            raw_identity_count=len(self._raw_identity_tokens),
         )
 
     def _reset(self) -> None:
@@ -81,8 +97,11 @@ class ForwardMessageParser:
         self._participant_names = {}
         self._source_to_analysis = {}
         self._active_forward_ids = set()
+        self._unknown_identity_sequence = 0
+        self._diagnostics = []
+        self._raw_identity_tokens = set()
 
-    async def _parse_forward_id(self, forward_id: str, depth: int) -> None:
+    async def _parse_forward_id(self, forward_id: str, depth: int, path: tuple[int, ...]) -> None:
         if depth > self.max_depth:
             raise ParseLimitError(f"嵌套合并转发超过上限 {self.max_depth} 层。")
         if forward_id in self._active_forward_ids:
@@ -101,13 +120,13 @@ class ForwardMessageParser:
                 raise ForwardExpiredError("合并转发消息已失效或协议端缓存中不存在。") from exc
             raise ForwardResolveError(f"读取合并转发消息失败：{exc}") from exc
         try:
-            await self._parse_payload(payload, depth)
+            await self._parse_payload(payload, depth, path)
         finally:
             # Keep the ID active while recursively parsing its children so a
             # malformed A -> B -> A chain cannot recurse forever.
             self._active_forward_ids.discard(forward_id)
 
-    async def _parse_payload(self, payload: Any, depth: int) -> None:
+    async def _parse_payload(self, payload: Any, depth: int, path: tuple[int, ...]) -> None:
         if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
             payload = payload["data"]
         nodes: Any = payload
@@ -122,32 +141,33 @@ class ForwardMessageParser:
         if not isinstance(nodes, list):
             raise ForwardResolveError("协议端返回的合并转发数据格式无法识别。")
 
-        for node in nodes:
+        for node_index, node in enumerate(nodes, start=1):
             if len(self._messages) >= self.max_messages:
                 raise ParseLimitError(f"聊天记录超过最大解析数量 {self.max_messages} 条。")
             if not isinstance(node, dict):
                 continue
+            node_path = path + (node_index,)
             if node.get("type") == "node":
                 data = node.get("data") or {}
-                await self._parse_node(data, depth)
+                if isinstance(data, dict):
+                    await self._parse_node(data, depth, node_path, "node.data")
             elif "message" in node or "sender" in node or "user_id" in node:
-                await self._parse_node(node, depth)
+                await self._parse_node(node, depth, node_path, "message_object")
             elif node.get("type") == "forward":
-                await self._parse_nested_forward(node.get("data") or {}, depth + 1)
+                await self._parse_nested_forward(node.get("data") or {}, depth + 1, node_path)
 
-    async def _parse_node(self, node: dict[str, Any], depth: int) -> None:
+    async def _parse_node(
+        self,
+        node: dict[str, Any],
+        depth: int,
+        path: tuple[int, ...],
+        branch: str,
+    ) -> None:
         sender = node.get("sender") if isinstance(node.get("sender"), dict) else {}
-        user_id = str(
-            sender.get("user_id")
-            or node.get("user_id")
-            or node.get("uin")
-            or node.get("sender_id")
-            or f"unknown:{len(self._speaker_labels) + 1}"
-        )
-        nickname = str(
-            sender.get("card") or sender.get("nickname") or node.get("nickname") or node.get("name") or "未知发言人"
-        )
-        label = self._label_for(user_id, nickname)
+        speaker_key, sender_source, identity_uncertain = self._extract_identity(node, sender)
+        nickname, nickname_present = self._extract_nickname(node, sender)
+        display_name = f"{nickname}（身份未确认）" if identity_uncertain else nickname
+        label = self._label_for(speaker_key, display_name)
         segments = node.get("message")
         if not isinstance(segments, list):
             segments = node.get("content")
@@ -204,36 +224,56 @@ class ForwardMessageParser:
         analysis_id = f"M{len(self._messages) + 1:03d}"
         message = AnalysisMessage(
             analysis_id=analysis_id,
-            speaker_key=user_id,
+            record_index=len(self._messages) + 1,
+            speaker_key=speaker_key,
             speaker_label=label,
-            nickname=nickname,
+            nickname=display_name,
             timestamp=self._optional_int(node.get("time")),
             text="".join(text_parts).strip() or "[空消息]",
             message_type=self._summarize_types(message_types),
             source_message_id=source_message_id,
             reply_to_source_id=reply_source_id,
             forward_depth=depth,
+            nesting_path=path,
+            identity_uncertain=identity_uncertain,
+            sender_source=sender_source,
             content_missing=missing,
             raw_segments=segments,
         )
         self._messages.append(message)
+        if self.diagnostics_enabled:
+            self._diagnostics.append(
+                {
+                    "record_index": message.record_index,
+                    "node_depth": depth,
+                    "nesting_path": list(path),
+                    "sender_object_present": bool(sender),
+                    "sender_source": sender_source,
+                    "speaker_fingerprint": self._fingerprint(speaker_key),
+                    "nickname_present": nickname_present,
+                    "speaker_label": label,
+                    "content_length": len(message.text),
+                    "parse_branch": branch,
+                    "identity_uncertain": identity_uncertain,
+                }
+            )
         if source_message_id:
             self._source_to_analysis[source_message_id] = analysis_id
         for data in nested:
-            await self._parse_nested_forward(data, depth + 1)
+            await self._parse_nested_forward(data, depth + 1, path)
 
-    async def _parse_nested_forward(self, data: dict[str, Any], depth: int) -> None:
+    async def _parse_nested_forward(self, data: dict[str, Any], depth: int, path: tuple[int, ...]) -> None:
         if depth > self.max_depth:
             self._warnings.append(f"嵌套合并转发超过上限 {self.max_depth} 层，深层内容已跳过。")
             return
         content = data.get("content")
         if isinstance(content, list) and content:
-            await self._parse_payload({"messages": content}, depth)
+            await self._parse_payload({"messages": content}, depth, path)
             return
         forward_id = data.get("id") or data.get("message_id")
         if forward_id:
             try:
-                await self._parse_forward_id(str(forward_id), depth)
+                await self._parse_forward_id(str(forward_id), depth, path)
             except ForwardResolveError as exc:
                 self._warnings.append(f"嵌套转发读取失败：{exc}")
             return
@@ -246,6 +286,68 @@ class ForwardMessageParser:
             self._speaker_labels[speaker_key] = label
             self._participant_names[label] = nickname
         return self._speaker_labels[speaker_key]
+
+    def _extract_identity(
+        self,
+        node: dict[str, Any],
+        sender: dict[str, Any],
+    ) -> tuple[str, str, bool]:
+        candidates = (
+            ("sender.user_id", sender.get("user_id"), "qq"),
+            ("node.user_id", node.get("user_id"), "qq"),
+            ("sender.uin", sender.get("uin"), "qq"),
+            ("node.uin", node.get("uin"), "qq"),
+            ("sender.sender_id", sender.get("sender_id"), "qq"),
+            ("node.sender_id", node.get("sender_id"), "qq"),
+            ("sender.userId", sender.get("userId"), "qq"),
+            ("node.userId", node.get("userId"), "qq"),
+            ("sender.uid", sender.get("uid"), "uid"),
+            ("node.uid", node.get("uid"), "uid"),
+        )
+        placeholder_source = ""
+        for source, raw_value, namespace in candidates:
+            normalized = self._normalize_identity(raw_value)
+            if normalized is None:
+                continue
+            raw_token = f"{namespace}:{normalized}"
+            self._raw_identity_tokens.add(raw_token)
+            if namespace == "qq" and normalized in KNOWN_PROTOCOL_USER_PLACEHOLDERS:
+                placeholder_source = f"{source}:known_protocol_placeholder"
+                continue
+            return raw_token, source, False
+
+        self._unknown_identity_sequence += 1
+        source = placeholder_source or "missing_reliable_identity"
+        return f"unknown-node:{self._unknown_identity_sequence}", source, True
+
+    @staticmethod
+    def _extract_nickname(node: dict[str, Any], sender: dict[str, Any]) -> tuple[str, bool]:
+        for value in (
+            sender.get("card"),
+            sender.get("nickname"),
+            sender.get("name"),
+            node.get("nickname"),
+            node.get("name"),
+        ):
+            if value is None:
+                continue
+            nickname = str(value).strip()
+            if nickname:
+                return nickname, True
+        return "未知发言人", False
+
+    @staticmethod
+    def _normalize_identity(value: Any) -> str | None:
+        if value is None or isinstance(value, bool):
+            return None
+        normalized = str(value).strip()
+        if normalized.lower() in INVALID_IDENTITY_VALUES:
+            return None
+        return normalized
+
+    @staticmethod
+    def _fingerprint(value: str) -> str:
+        return hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
 
     @staticmethod
     def _alpha_label(index: int) -> str:

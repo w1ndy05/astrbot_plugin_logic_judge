@@ -9,7 +9,7 @@
 - 插件 ID：`w1ndy05/astrbot_plugin_logic_judge`
 - 名称：`astrbot_plugin_logic_judge`
 - 展示名称：`逻辑裁判`
-- 版本：`1.0.0`
+- 版本：`1.0.1`
 - 作者：`w1ndy05`
 - 仓库：`https://github.com/w1ndy05/astrbot_plugin_logic_judge`
 - 描述：基于 AstrBot 的 QQ 群聊逻辑谬误分析插件，支持合并转发解析、论证审查、匿名分析与公正性复核。

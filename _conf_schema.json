@@ -16,5 +16,6 @@
   "JSON修复次数": {"description": "模型输出不是有效 JSON 时的修复调用次数。", "type": "int", "default": 1},
   "单条文本最大字符数": {"description": "普通文本回退分段大小。", "type": "int", "default": 3500},
   "转发报告阈值字符数": {"description": "超过后优先用群合并转发发送报告。", "type": "int", "default": 5000},
+  "发言人诊断模式": {"description": "默认关闭。开启后仅在调试日志记录脱敏的节点路径、身份字段来源、匿名标签和各阶段人数，不记录 QQ 号或完整聊天内容。", "type": "bool", "default": false},
   "项目源码地址": {"description": "由维护者发布后填写真实公开仓库 URL；留空时明确说明尚未发布。", "type": "string", "default": ""}
 }

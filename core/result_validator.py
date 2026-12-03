@@ -60,10 +60,6 @@ def validate_result(result: dict[str, Any], conversation: ParsedConversation) ->
         if not message_ids or any(message_id not in source for message_id in message_ids):
             warnings.append("删除了引用未知消息编号的判断。")
             continue
-        if not any(source[message_id].speaker_label == speaker_id for message_id in message_ids):
-            warnings.append("删除了问题发言人与所列记录不匹配的判断。")
-            continue
-
         raw_quotes = item.get("quotes")
         if not isinstance(raw_quotes, list) or not raw_quotes:
             raw_quotes = [{"message_id": item.get("message_id"), "quote": item.get("quote")}]
@@ -92,13 +88,26 @@ def validate_result(result: dict[str, Any], conversation: ParsedConversation) ->
             warnings.append("删除了无法逐字核对全部原文引文的判断。")
             continue
 
+        primary_message_id = quotes[0]["message_id"]
+        if source[primary_message_id].speaker_label != speaker_id:
+            warnings.append("发言人归属冲突：删除了主要引文不属于所报发言人的判断。")
+            continue
+
+        fallacy_id = str(item.get("fallacy_id", "unclassified"))
+        if fallacy_id == "inconsistency":
+            same_speaker = all(source[message_id].speaker_label == speaker_id for message_id in message_ids)
+            reliable_identity = all(not source[message_id].identity_uncertain for message_id in message_ids)
+            if not same_speaker or not reliable_identity:
+                warnings.append("发言人归属冲突：删除了无法确认属于同一人的前提不一致判断。")
+                continue
+
         item["message_ids"] = message_ids
         item["quotes"] = quotes
         item["message_id"] = quotes[0]["message_id"]
         item["quote"] = quotes[0]["quote"]
         item["speaker_id"] = speaker_id
         item["quote_verified"] = True
-        item.setdefault("fallacy_id", "unclassified")
+        item["fallacy_id"] = fallacy_id
         item.setdefault("fallacy_name", "未分类推理问题")
         item.setdefault("mechanism", "")
         item.setdefault("severity", "medium")
@@ -140,6 +149,10 @@ def validate_result(result: dict[str, Any], conversation: ParsedConversation) ->
         "warnings": warnings,
     }
     return result, warnings
+
+
+def attribution_warnings(warnings: list[str]) -> list[str]:
+    return [warning for warning in warnings if warning.startswith("发言人归属冲突：")]
 
 
 def quote_accuracy(result: dict[str, Any]) -> float | None:

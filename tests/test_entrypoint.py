@@ -62,7 +62,7 @@ class EntrypointTests(unittest.TestCase):
         try:
             module = importlib.import_module("astrbot_plugin_logic_judge.main")
             self.assertTrue(issubclass(module.LogicJudgePlugin, Star))
-            self.assertEqual(module.PLUGIN_VERSION, "1.0.0")
+            self.assertEqual(module.PLUGIN_VERSION, "1.0.1")
 
             class Context:
                 llm_calls = 0

@@ -22,8 +22,8 @@ from .core.report_formatter import format_report, split_text
 from .core.result_validator import ResultValidationError
 from .core.trigger import analysis_command, has_at_self, is_self_message
 
-PLUGIN_VERSION = "1.0.0"
-PROMPT_VERSION = "1.1.0"
+PLUGIN_VERSION = "1.0.1"
+PROMPT_VERSION = "1.1.1"
 SOURCE_URL = "https://github.com/w1ndy05/astrbot_plugin_logic_judge"
 
 
@@ -110,8 +110,10 @@ class LogicJudgePlugin(Star):
                     lambda forward_id: self.resolver.fetch_forward(event, forward_id),
                     max_messages=self._int("最大解析消息数", 300),
                     max_depth=self._int("最大嵌套转发层数", 4),
+                    diagnostics_enabled=self._bool("发言人诊断模式", False),
                 )
                 conversation = await parser.parse(reference.forward_id)
+                self._log_speaker_diagnostics("parsed", conversation)
                 outcome = await self.analyzer.analyze(
                     event,
                     conversation,
@@ -119,6 +121,7 @@ class LogicJudgePlugin(Star):
                     mode=mode,
                 )
                 result = outcome.result
+                self._log_speaker_diagnostics("model_result", conversation, result)
                 audit = await self._execute_fairness(
                     event,
                     conversation,
@@ -135,6 +138,7 @@ class LogicJudgePlugin(Star):
                 )
                 self.analysis_cache.put(*self._cache_key(event), record)
                 report = format_report(result, conversation)
+                self._log_speaker_diagnostics("final_report", conversation, result)
                 if not await self._try_send_forward_report(event, report):
                     self.resolver.mark_processed(reference)
                     for chunk in split_text(report, self._int("单条文本最大字符数", 3500)):
@@ -148,6 +152,33 @@ class LogicJudgePlugin(Star):
                 self.resolver.mark_failed(reference)
                 logger.exception("Logic Judge analysis failed")
                 yield event.plain_result(f"分析服务暂时失败：{type(exc).__name__}。请稍后重试。")
+
+    def _log_speaker_diagnostics(self, stage: str, conversation, result: dict[str, Any] | None = None) -> None:
+        if not self._bool("发言人诊断模式", False):
+            return
+        payload: dict[str, Any] = {"stage": stage, **conversation.speaker_diagnostic_summary()}
+        if stage == "parsed":
+            payload["records"] = conversation.diagnostics
+        if result is not None:
+            returned_labels = {
+                str(item.get("speaker_id"))
+                for section in ("findings", "party_assessments")
+                for item in result.get(section, [])
+                if isinstance(item, dict) and item.get("speaker_id")
+            }
+            structure = result.get("logical_structure", {})
+            if isinstance(structure, dict):
+                returned_labels.update(
+                    str(item.get("speaker_id"))
+                    for item in structure.get("nodes", [])
+                    if isinstance(item, dict) and item.get("speaker_id")
+                )
+            payload["model_result_labels"] = sorted(returned_labels)
+            payload["model_result_participants"] = len(returned_labels)
+            payload["final_report_participants"] = len(conversation.participant_names)
+        logger.debug(
+            "Logic Judge speaker diagnostics: %s", json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        )
 
     async def _execute_fairness(self, event, conversation, baseline, level: str) -> FairnessAudit:
         audit = FairnessAudit()

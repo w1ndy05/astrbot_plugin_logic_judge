@@ -9,7 +9,7 @@ from .knowledge_base import LogicKnowledgeBase
 from .llm_client import AstrBotLLMClient
 from .logic_structure import conversation_for_model
 from .models import ParsedConversation
-from .result_validator import ResultValidationError, extract_json, validate_result
+from .result_validator import attribution_warnings, ResultValidationError, extract_json, validate_result
 
 
 @dataclass(slots=True)
@@ -64,6 +64,23 @@ class ArgumentAnalyzer:
             try:
                 result = extract_json(text)
                 result, warnings = validate_result(result, conversation)
+                conflicts = attribution_warnings(warnings)
+                if conflicts and attempt < self.repair_attempts:
+                    repaired = await self.llm.generate(
+                        event,
+                        provider_id=response.provider_id,
+                        system_prompt=self.system_prompt(),
+                        prompt=(
+                            "重新检查并修复下面结果中的发言人归属冲突。每项 finding 的第一条引文必须属于"
+                            " finding.speaker_id；其他发言人的消息只能作为上下文。不得只替换标签而保留建立在"
+                            "错误身份上的推理。只返回完整 JSON。\n"
+                            f"归属问题：{json.dumps(conflicts, ensure_ascii=False)}\n"
+                            f"权威聊天记录：{json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}\n"
+                            f"原结果：{text}"
+                        ),
+                    )
+                    text = repaired.text
+                    continue
                 result["model_provider"] = response.provider_id
                 return AnalysisOutcome(result, response.provider_id, warnings)
             except ResultValidationError as exc:

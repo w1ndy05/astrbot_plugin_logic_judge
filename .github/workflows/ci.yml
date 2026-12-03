@@ -31,7 +31,7 @@ jobs:
       - name: Validate metadata and configuration
         run: |
           python -c "import json, pathlib; json.loads(pathlib.Path('_conf_schema.json').read_text(encoding='utf-8')); json.loads(pathlib.Path('knowledge/fallacies.json').read_text(encoding='utf-8'))"
-          python -c "import yaml, pathlib; data=yaml.safe_load(pathlib.Path('metadata.yaml').read_text(encoding='utf-8')); required={'name','display_name','desc','version','author','repo'}; assert required <= data.keys(); assert data['name']=='astrbot_plugin_logic_judge'; assert data['version']=='1.0.0'; assert data['repo']=='https://github.com/w1ndy05/astrbot_plugin_logic_judge'"
+          python -c "import yaml, pathlib; data=yaml.safe_load(pathlib.Path('metadata.yaml').read_text(encoding='utf-8')); required={'name','display_name','desc','version','author','repo'}; assert required <= data.keys(); assert data['name']=='astrbot_plugin_logic_judge'; assert data['version']=='1.0.1'; assert data['repo']=='https://github.com/w1ndy05/astrbot_plugin_logic_judge'"
 
       - name: Compile Python
         run: python -m compileall -q .
